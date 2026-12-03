@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -145,11 +146,15 @@ class TestExecutionEndpoint:
 
 
 @pytest.fixture
-def report_root(tmp_path, monkeypatch) -> Path:
-    root = tmp_path / "reports"
+def report_root(tmp_path) -> Iterator[Path]:
+    root = (tmp_path / "reports").resolve()
     root.mkdir()
-    monkeypatch.setattr(app.state, "report_root", root.resolve())
-    return root
+    previous_root = app.state.report_root
+    app.state.report_root = root
+    try:
+        yield root
+    finally:
+        app.state.report_root = previous_root
 
 
 class TestReportScope:
