@@ -14,6 +14,7 @@ import os
 import subprocess
 import sys
 from collections.abc import Iterator
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -23,8 +24,10 @@ pytest.importorskip("httpx", reason="TestClient needs httpx")
 
 from fastapi.testclient import TestClient
 
+from tradeforge.application.harness import ExecutionHarness, RunRequest
 from tradeforge.interfaces.api import app
 from tradeforge.interfaces.reports import HtmlReportBuilder
+from tradeforge.storage import ParquetWriter
 
 
 @pytest.fixture(scope="module")
@@ -102,10 +105,34 @@ class TestReadOnlyEndpoints:
         assert "store" in body
         assert "present_tables" in body["store"]
 
-    def test_an_unknown_report_is_404(self, client):
-        response = client.get("/reports/does-not-exist")
-        assert response.status_code == 404
-        assert "does-not-exist" in response.json()["detail"]
+    def test_markout_query_runs_with_only_its_tables(self, client, configs, tmp_path, monkeypatch):
+        run_configs = deepcopy(configs)
+        # The one-day lookahead extends beyond the recorded session.
+        run_configs["costs"]["tca"]["markout_horizons_ns"] = [1_000_000_000, 86_400_000_000_000]
+        seed = 7
+        harness = ExecutionHarness(run_configs)
+        context = harness.run(RunRequest(seed=seed))
+        assert context.result is not None and context.tca is not None
+        writer = ParquetWriter(tmp_path)
+        writer.write_execution(
+            context.result, run_id="sample", seed=seed, config_fingerprint=harness.fingerprint
+        )
+        writer.write_tca(context.tca, run_id="sample", seed=seed)
+        monkeypatch.setattr("tradeforge.interfaces.api.DEFAULT_ARTIFACT_ROOT", tmp_path)
+
+        response = client.get("/queries/04_markout_adverse_selection")
+        assert response.status_code == 200
+        answer = response.json()
+        assert "fills" in answer["store"]["missing_tables"]
+        assert answer["n_rows"] == 2
+        measured, unmeasured = answer["rows"]
+        assert measured["total_measurable"] > 0
+        assert isinstance(measured["mean_weighted_markout_bps"], float)
+        assert unmeasured["total_measurable"] == 0
+        assert unmeasured["mean_coverage"] == 0.0
+        assert unmeasured["mean_weighted_markout_bps"] is None
+        assert unmeasured["mean_median_markout_bps"] is None
+        assert unmeasured["weighted_median_gap_bps"] is None
 
 
 class TestExecutionEndpoint:
@@ -146,15 +173,21 @@ class TestExecutionEndpoint:
 
 
 @pytest.fixture
-def report_root(tmp_path) -> Iterator[Path]:
+def original_report_root() -> Iterator[Path]:
+    root = app.state.report_root
+    yield root
+    assert app.state.report_root == root, "a report test leaked its temporary root"
+
+
+@pytest.fixture
+def report_root(tmp_path, original_report_root: Path) -> Iterator[Path]:
     root = (tmp_path / "reports").resolve()
     root.mkdir()
-    previous_root = app.state.report_root
     app.state.report_root = root
     try:
         yield root
     finally:
-        app.state.report_root = previous_root
+        app.state.report_root = original_report_root
 
 
 class TestReportScope:
@@ -189,6 +222,11 @@ class TestReportScope:
         response = client.get("/reports/index.html", params={"directory": "research/baseline"})
         assert response.status_code == 200
         assert response.text == rendered.path.read_text(encoding="utf-8")
+
+    def test_a_missing_html_report_in_the_configured_root_is_404(self, client, report_root):
+        response = client.get("/reports/does-not-exist.html")
+        assert response.status_code == 404
+        assert "does-not-exist.html" in response.json()["detail"]
 
     def test_caller_cannot_select_an_arbitrary_readable_directory(
         self, client, report_root, tmp_path
