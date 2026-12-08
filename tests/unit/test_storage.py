@@ -231,6 +231,23 @@ class TestWritePath:
             store.close()
         assert rows[0][0] > 0
 
+    def test_parquet_glob_treats_the_store_root_as_literal(self, tmp_path):
+        from tradeforge.domain.enums import EventType
+        from tradeforge.domain.events import MarketEvent
+
+        root = tmp_path / "analyst's run [2026]"
+        events = [MarketEvent(1, 1, "TEST", EventType.ADD)]
+        writer = ParquetWriter(root)
+        writer.write_events(events, dataset_name="holdout", seed=11)
+        sibling = ParquetWriter(tmp_path / "analyst's run 2")
+        sibling.write_events(events, dataset_name="holdout", seed=99)
+
+        with DuckDbStore(root) as store:
+            sql = "SELECT seed FROM events ORDER BY seed"
+            assert store.query(sql) == [(11,)]
+            writer.write_events(events, dataset_name="holdout", seed=12)
+            assert store.query(sql) == [(11,), (12,)]
+
 
 class TestPackagedQueries:
     """Every query in `sql/` must run against a populated store.
