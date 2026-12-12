@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from glob import escape
 from pathlib import Path
 from typing import Any
 
@@ -83,10 +84,12 @@ class DuckDbStore:
             directory = self._root / table
             if not directory.is_dir() or not any(directory.glob("*.parquet")):
                 continue
-            glob = str(directory / "*.parquet").replace("'", "''")
+            # Treat the configured directory as literal and match only its Parquet files.
+            escaped_directory = Path(escape(str(directory)))
+            pattern = str(escaped_directory / "*.parquet").replace("'", "''")
             connection.execute(
                 f"CREATE OR REPLACE VIEW {table} AS "
-                f"SELECT * FROM read_parquet('{glob}', union_by_name = true)"
+                f"SELECT * FROM read_parquet('{pattern}', union_by_name = true)"
             )
 
     def status(self) -> StoreStatus:
