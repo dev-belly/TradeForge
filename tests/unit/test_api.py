@@ -25,6 +25,7 @@ pytest.importorskip("httpx", reason="TestClient needs httpx")
 from fastapi.testclient import TestClient
 
 from tradeforge.application.harness import ExecutionHarness, RunRequest
+from tradeforge.infrastructure.cpp_bridge import core_status
 from tradeforge.interfaces.api import app
 from tradeforge.interfaces.reports import HtmlReportBuilder
 from tradeforge.storage import ParquetWriter
@@ -46,7 +47,8 @@ class TestHealth:
         assert response.status_code == 200
         body = response.json()
         assert body["status"] == "ok"
-        assert body["engine_backend"] in {"python-reference", "cpp"}
+        expected = "cpp-core" if core_status()["available"] else "python-reference"
+        assert body["engine_backend"] == expected
         assert body["engine_detail"]
 
 
